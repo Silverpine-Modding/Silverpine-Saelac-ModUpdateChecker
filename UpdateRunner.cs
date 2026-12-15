@@ -17,11 +17,24 @@ internal sealed class UpdateRunner : MonoBehaviour
         if (instance == null || !instance.isActiveAndEnabled)
         {
             var root = new GameObject("SilverpineModUpdateChecker");
-            DontDestroyOnLoad(root);
-            instance = root.AddComponent<UpdateRunner>();
+            try
+            {
+                DontDestroyOnLoad(root);
+                instance = root.AddComponent<UpdateRunner>();
+            }
+            catch
+            {
+                Destroy(root);
+                throw;
+            }
         }
         instance.interrupted = onInterrupted;
-        instance.StartCoroutine(routine);
+        try { instance.StartCoroutine(routine); }
+        catch
+        {
+            instance.interrupted = null;
+            throw;
+        }
     }
 
     private void OnDisable() => Interrupt();
@@ -36,7 +49,8 @@ internal sealed class UpdateRunner : MonoBehaviour
         interrupted = null;
         // Unity does not guarantee disposal of a stopped coroutine's enumerator.
         // Explicitly abort/dispose its HTTP request and release the service's busy state.
-        try { callback?.Invoke(); }
+        if (callback == null) return;
+        try { callback(); }
         finally { StopAllCoroutines(); }
     }
 }

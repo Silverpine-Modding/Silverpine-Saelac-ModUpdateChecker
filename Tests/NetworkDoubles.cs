@@ -12,6 +12,7 @@ namespace UnityEngine
         public override bool Equals(object? other) => ReferenceEquals(this, other);
         public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         protected static void DontDestroyOnLoad(Object root) { }
+        protected static void Destroy(Object root) => root.Destroyed = true;
     }
     public class GameObject : Object
     {
@@ -40,34 +41,79 @@ namespace UnityEngine
         protected void StopAllCoroutines() => Pending = null; // Deliberately do not dispose the enumerator.
         public void Callback(string name) => GetType().GetMethod(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(this, null);
         public void Tick() => Pending!.MoveNext();
-        public void Finish() { int ticks = 0; while (Pending!.MoveNext()) if (++ticks > 100) throw new Exception("Coroutine did not finish"); }
+        public void Finish()
+        {
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            while (Pending!.MoveNext())
+            {
+                if (timeout.Elapsed.TotalSeconds > 5) throw new Exception("Coroutine did not finish");
+                Thread.Sleep(1);
+            }
+        }
     }
-    public static class Time { public static float realtimeSinceStartup; }
+    public static class Time { public static double realtimeSinceStartupAsDouble; }
 }
 namespace UnityEngine.Networking
 {
     public sealed class UnityWebRequestAsyncOperation { public bool isDone = true; }
-    public sealed class DownloadHandler { public string text = ""; }
+    public abstract class DownloadHandlerScript
+    {
+        protected DownloadHandlerScript(byte[] buffer) { }
+        protected abstract bool ReceiveData(byte[] data, int length);
+        protected abstract void ReceiveContentLengthHeader(ulong length);
+        public void Header(ulong length) => ReceiveContentLengthHeader(length);
+        public bool Deliver(byte[] data, int length) => ReceiveData(data, length);
+    }
+    public sealed class Response
+    {
+        public bool ThrowOnSend, Aborted, ThrowOnAbort, NullOperation;
+        public int Disposals;
+        public bool Disposed => Disposals != 0;
+        public UnityWebRequest.Result result;
+        public long responseCode = 200;
+        public string? error;
+        public ulong downloadedBytes;
+        public string Text = "";
+        public byte[]? Raw;
+        public ulong? ContentLength;
+        public readonly UnityWebRequestAsyncOperation Operation = new();
+    }
     public sealed class UnityWebRequest : IDisposable
     {
         public enum Result { Success, ConnectionError }
         public static readonly List<UnityWebRequest> Sent = new();
-        public static UnityWebRequest Next = new();
-        public string Url = "";
-        public bool Disposed, ThrowOnSend, Aborted;
-        public Result result;
-        public long responseCode = 200;
-        public string? error;
-        public ulong downloadedBytes;
+        public static Response Next = new();
+        private readonly Response response = Next;
+        public string Url, Method;
         public int timeout, redirectLimit;
-        public readonly DownloadHandler downloadHandler = new();
-        public readonly UnityWebRequestAsyncOperation Operation = new();
+        public Result result => response.result;
+        public long responseCode => response.responseCode;
+        public string? error => response.error;
+        public ulong downloadedBytes => response.downloadedBytes;
+        public bool Disposed => response.Disposed;
+        public DownloadHandlerScript downloadHandler = null!;
         public readonly Dictionary<string,string> Headers = new();
-        public static UnityWebRequest Get(string url) { Next.Url=url; Sent.Add(Next); return Next; }
-        public UnityWebRequestAsyncOperation SendWebRequest() { if (ThrowOnSend) throw new Exception("offline"); return Operation; }
+        public UnityWebRequest(string url, string method) { Url = url; Method = method; }
+        public UnityWebRequestAsyncOperation? SendWebRequest()
+        {
+            Sent.Add(this);
+            if (response.ThrowOnSend) throw new Exception("offline");
+            if (response.NullOperation) return null;
+            if (response.ContentLength.HasValue) downloadHandler.Header(response.ContentLength.Value);
+            var data = response.Raw ?? System.Text.Encoding.UTF8.GetBytes(response.Text);
+            if (!downloadHandler.Deliver(data, data.Length)) response.result = Result.ConnectionError;
+            return response.Operation;
+        }
         public void SetRequestHeader(string key,string value) => Headers[key]=value;
-        public void Abort() { Aborted=true; result=Result.ConnectionError; error="aborted"; Operation.isDone=true; }
-        public void Dispose() => Disposed=true;
+        public void Abort()
+        {
+            response.Aborted=true;
+            if (response.ThrowOnAbort) throw new Exception("Abort failed");
+            response.result=Result.ConnectionError;
+            response.error="aborted";
+            response.Operation.isDone=true;
+        }
+        public void Dispose() => response.Disposals++;
     }
 }
 namespace Silverpine.ModdingTools
@@ -84,6 +130,13 @@ namespace Silverpine.ModdingTools
     }
     public static class ModInventory
     {
-        public static ModInventorySnapshot Capture() => new();
+        public static bool Fail;
+        public static int CaptureThread;
+        public static ModInventorySnapshot Next = new();
+        public static ModInventorySnapshot Capture()
+        {
+            CaptureThread = Environment.CurrentManagedThreadId;
+            return Fail ? throw new Exception("scan failure") : Next;
+        }
     }
 }

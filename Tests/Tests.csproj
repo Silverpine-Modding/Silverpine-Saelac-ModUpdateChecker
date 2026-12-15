@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Catalog.cs" Link="Catalog.cs"/>
+    <Compile Include="..\Comparison.cs" Link="Comparison.cs"/>
+    <Compile Include="..\UpdateList.cs" Link="UpdateList.cs"/>
     <Compile Include="..\UpdateService.cs" Link="UpdateService.cs"/>
     <Compile Include="..\UpdateRunner.cs" Link="UpdateRunner.cs"/>
     <Reference Include="Newtonsoft.Json"><HintPath>$(SilverpineGameDir)\BepInEx\plugins\ModdingTools\Newtonsoft.Json.dll</HintPath></Reference>

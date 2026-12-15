@@ -2,13 +2,15 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>ModUpdateChecker</AssemblyName>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <Authors>Saelac; ChatGPT</Authors>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <Deterministic>true</Deterministic>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <SilverpineGameDir Condition="'$(SilverpineGameDir)' == ''">$(MSBuildProjectDirectory)\..\..</SilverpineGameDir>
+    <ModdingToolsPath Condition="'$(ModdingToolsPath)' == '' and Exists('$(MSBuildProjectDirectory)\..\ModdingTools\bin\Release\netstandard2.1\ModdingTools.dll')">$(MSBuildProjectDirectory)\..\ModdingTools\bin\Release\netstandard2.1\ModdingTools.dll</ModdingToolsPath>
+    <ModdingToolsPath Condition="'$(ModdingToolsPath)' == ''">$(SilverpineGameDir)\BepInEx\plugins\ModdingTools\ModdingTools.dll</ModdingToolsPath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <Optimize>true</Optimize><DebugSymbols>false</DebugSymbols><DebugType>none</DebugType>
@@ -19,6 +21,7 @@
     <Reference Include="UnityEngine"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UI"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(SilverpineGameDir)\Silverpine_Data\Managed\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
@@ -27,8 +30,4 @@
     <Reference Include="ModdingTools"><HintPath>$(ModdingToolsPath)</HintPath><Private>false</Private></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(SilverpineGameDir)\BepInEx\plugins\ModdingTools\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
-  <PropertyGroup>
-    <ModdingToolsPath Condition="'$(ModdingToolsPath)' == '' and Exists('$(MSBuildProjectDirectory)\..\ModdingTools\bin\Release\netstandard2.1\ModdingTools.dll')">$(MSBuildProjectDirectory)\..\ModdingTools\bin\Release\netstandard2.1\ModdingTools.dll</ModdingToolsPath>
-    <ModdingToolsPath Condition="'$(ModdingToolsPath)' == ''">$(SilverpineGameDir)\BepInEx\plugins\ModdingTools\ModdingTools.dll</ModdingToolsPath>
-  </PropertyGroup>
 </Project>

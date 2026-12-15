@@ -1,6 +1,6 @@
 # Mod Update Checker
 
-Optional BepInEx addon for Silverpine 1.7.3, version **1.0.1**.
+Optional BepInEx addon for Silverpine 1.7.3, version **1.0.2**.
 Created by **Saelac and ChatGPT**.
 
 [Download](https://github.com/Silverpine-Modding/Silverpine-Saelac-ModUpdateChecker/releases/latest)
@@ -8,9 +8,10 @@ Created by **Saelac and ChatGPT**.
 Adds **Check for Updates** to the main menu's **Modding Tools** and the
 inventory's **Mods** tab. Shows installed and latest published versions,
 update availability, newer local builds, obsolete replacements, and release
-pages. Search the list, filter updates/obsolete entries, or show available
-mods that are not installed. Select a mod name for component and dependency
-details.
+pages. Search by mod name, component name, plugin ID, or repository.
+**Needs attention only** shows installed updates, obsolete mods, and
+installations to review. **Show mods not installed** includes available
+mods when the attention filter is off. Select a name for details.
 
 ## Optional online addon
 
@@ -20,8 +21,9 @@ the update-checking feature.
 
 There are no startup checks, timers that fetch updates, telemetry, credentials,
 or uploads. Opening **Check for Updates** downloads the catalog on first use;
-subsequent requests require **Check now**. Reopening uses the last successful
-in-memory result. Each check makes one HTTPS GET to:
+subsequent requests require **Check now**, even if the first check failed.
+Reopening compares the local inventory with the last successful catalog
+kept in memory. Each check makes one HTTPS GET to
 
 https://raw.githubusercontent.com/Silverpine-Modding/.github/main/versions.json
 
@@ -55,8 +57,11 @@ The framework and other mods continue to work.
 - Latest **stable published releases**, using actual DLL metadata rather than
   source-tree version numbers or alphabetical tag comparison.
 - Both obsolete item fixes point to Salt Extra Debug and explain removal.
-- Missing catalog identities say **Not in catalog**, never **Up to date**.
+- Unknown identities say **Not in catalog**. Duplicate identities say
+  **Check installation** and include the conflicting versions in the details.
 - A newer local build is identified without offering a downgrade.
+- Bundles with both older and newer components say **Check installation**.
+  Review each component before replacing files to avoid a downgrade.
 - Latest-release hard dependency requirements appear in the detail pane.
 
 Disabled/unloaded plugin DLLs are not scanned. Patcher support libraries may
@@ -75,11 +80,12 @@ From a clone, install the framework and pass the game directory:
 
 ModdingToolsPath can override the framework reference. Under the game's
 Plugin Development folder, the adjacent framework Release build is preferred.
-Tests cover comparison, aliases, dependencies, obsolete/unknown/duplicate
-identities, and malformed/untrusted catalog data. Pass a local versions.json
-path after -- to validate the real catalog too.
+Tests cover comparison, aliases, dependencies, duplicate identities,
+malformed catalogs, download size limits, inventory failures, row filtering,
+scroll bounds, and selection after refresh. Pass a local versions.json
+path after -- to validate and compare all published components.
 
-Version 1.0.1 creates the Unity request runner on demand and recreates it
+The checker creates the Unity request runner on demand and recreates it
 after native-object destruction. Cached results live independently of that
 runner. Scene cleanup cancels an active request, keeps the previous results,
 and allows an explicit retry. Regression tests model destroyed Unity wrappers,

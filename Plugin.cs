@@ -9,7 +9,7 @@ public sealed class Plugin : BaseUnityPlugin
 {
     public const string PluginGuid = "Saelac.Silverpine.ModUpdateChecker";
     public const string PluginName = "Mod Update Checker";
-    public const string PluginVersion = "1.0.1";
+    public const string PluginVersion = "1.0.2";
     private void Awake()
     {
         ModdingToolsMenu.RegisterSession(PluginGuid + ".main", "Check for Updates", (_, session) => UpdateWindow.Open(session), order: 950);

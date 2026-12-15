@@ -1,63 +1,139 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 
 namespace Silverpine.ModUpdateChecker;
 
 internal sealed class Catalog
 {
+    internal const int MaxBytes = 2 * 1024 * 1024;
     public int SchemaVersion { get; set; }
     public DateTimeOffset GeneratedAt { get; set; }
     public List<CatalogMod> Mods { get; set; } = new();
+
     internal static Catalog Parse(string json)
     {
-        if (string.IsNullOrWhiteSpace(json) || json.Length > 2 * 1024 * 1024) throw new InvalidDataException("Catalog is empty or too large.");
-        var document = JObject.Parse(json, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-        var catalog = document.ToObject<Catalog>(JsonSerializer.Create(new JsonSerializerSettings
-        { MaxDepth = 32, TypeNameHandling = TypeNameHandling.None, DateParseHandling = DateParseHandling.DateTimeOffset }))!;
-        if (catalog.SchemaVersion != 1) throw new InvalidDataException("Unsupported catalog format. Update Mod Update Checker.");
+        if (string.IsNullOrWhiteSpace(json) || json.Length > MaxBytes)
+            throw new InvalidDataException("Catalog is empty or too large.");
+
+        // Stream directly to the DTOs. Keep duplicate checks even though Json.NET
+        // normally overwrites fields, including differently cased versions of them.
+        using var input = new StringReader(json);
+        using var reader = new CatalogReader(input);
+        var serializer = new JsonSerializer
+        {
+            CheckAdditionalContent = true, MaxDepth = 32, DateParseHandling = DateParseHandling.None,
+            TypeNameHandling = TypeNameHandling.None, MetadataPropertyHandling = MetadataPropertyHandling.Ignore
+        };
+        var catalog = serializer.Deserialize<Catalog>(reader);
+        if (catalog == null || catalog.SchemaVersion != 1)
+            throw new InvalidDataException("Unsupported catalog format. Update Mod Update Checker.");
         if (catalog.GeneratedAt == default || catalog.Mods == null || catalog.Mods.Count == 0 || catalog.Mods.Count > 1000)
             throw new InvalidDataException("Incomplete catalog.");
+
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var repos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in catalog.Mods)
         {
             if (mod == null || string.IsNullOrWhiteSpace(mod.Name) || !ValidRepository(mod.Repository) ||
-                !repos.Add(mod.Repository) || !SafeLink(mod.RepositoryUrl) || mod.Components == null ||
-                !new[] { "active", "obsolete", "archived", "unreleased" }.Contains(mod.Status))
+                !repos.Add(mod.Repository) || !string.Equals(mod.RepositoryUrl, "https://github.com/" + mod.Repository, StringComparison.OrdinalIgnoreCase) ||
+                mod.Components == null || mod.Status is not ("active" or "obsolete" or "archived" or "unreleased"))
                 throw new InvalidDataException("Invalid or duplicate repository in catalog.");
-            if (mod.Status != "unreleased" && (!SafeLink(mod.ReleaseUrl) || mod.Components.Count == 0))
-                throw new InvalidDataException("Missing release metadata for " + mod.Name);
-            if (mod.ReplacementRepository != null && !ValidRepository(mod.ReplacementRepository))
+
+            if (mod.Status == "unreleased")
+            {
+                if (mod.ReleaseUrl != null || mod.ReleaseTag != null || mod.Components.Count != 0)
+                    throw new InvalidDataException("Unexpected release metadata for " + mod.Name);
+            }
+            else if (string.IsNullOrWhiteSpace(mod.ReleaseTag) || !SafeLink(mod.ReleaseUrl) ||
+                     !mod.ReleaseUrl!.StartsWith(mod.RepositoryUrl + "/releases/tag/", StringComparison.OrdinalIgnoreCase) ||
+                     Uri.UnescapeDataString(mod.ReleaseUrl.Substring(mod.RepositoryUrl.Length + "/releases/tag/".Length)) != mod.ReleaseTag)
+                throw new InvalidDataException("Missing or mismatched release link for " + mod.Name);
+            else if (mod.Components.Count == 0)
+                throw new InvalidDataException("Missing components for " + mod.Name);
+
+            if (mod.ReplacementRepository != null && (!ValidRepository(mod.ReplacementRepository) ||
+                mod.Repository.Equals(mod.ReplacementRepository, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Invalid replacement repository.");
+            if (mod.ReplacementMinimumVersion != null && (mod.ReplacementRepository == null ||
+                !NumericVersion.TryParse(mod.ReplacementMinimumVersion, out _)))
+                throw new InvalidDataException("Invalid replacement version.");
+
             foreach (var component in mod.Components)
             {
                 if (component == null || string.IsNullOrWhiteSpace(component.Id) || !ids.Add(component.Id) ||
-                    !NumericVersion.TryParse(component.Version, out _) ||
-                    (component.Kind != "plugin" && component.Kind != "patcher") || component.Dependencies == null)
+                    !NumericVersion.TryParse(component.Version, out component.ParsedVersion) ||
+                    component.Kind is not ("plugin" or "patcher") || component.Dependencies == null)
                     throw new InvalidDataException("Invalid or duplicate component in " + mod.Name);
                 foreach (var dependency in component.Dependencies)
                     if (dependency == null || string.IsNullOrWhiteSpace(dependency.Id) ||
-                        (dependency.MinimumVersion != null && !NumericVersion.TryParse(dependency.MinimumVersion, out _)))
+                        (dependency.MinimumVersion != null && !NumericVersion.TryParse(dependency.MinimumVersion, out dependency.ParsedMinimum)))
                         throw new InvalidDataException("Invalid dependency in " + mod.Name);
             }
         }
         return catalog;
     }
-    internal static bool ValidRepository(string? value) => value != null &&
-        System.Text.RegularExpressions.Regex.IsMatch(value, @"^Silverpine-Modding/[A-Za-z0-9_.-]+$");
-    internal static bool SafeLink(string? value) => Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
-        uri.Scheme == "https" && uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
-        uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.AbsolutePath.StartsWith("/Silverpine-Modding/", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class CatalogReader : JsonTextReader
+    {
+        private readonly HashSet<string>?[] fields = new HashSet<string>?[32];
+        internal CatalogReader(TextReader input) : base(input) { MaxDepth = fields.Length; }
+
+        public override bool Read()
+        {
+            if (!base.Read()) return false;
+            if (TokenType == JsonToken.StartObject)
+                (fields[Depth] ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase)).Clear();
+            else if (TokenType == JsonToken.PropertyName && !fields[Depth - 1]!.Add((string)Value!))
+                throw new InvalidDataException("Duplicate catalog field.");
+            return true;
+        }
+    }
+
+    internal static bool ValidRepository(string? value)
+    {
+        const string prefix = "Silverpine-Modding/";
+        if (value == null || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            value.Length <= prefix.Length || value.Length > prefix.Length + 100) return false;
+        for (int i = prefix.Length; i < value.Length; ++i)
+        {
+            char c = value[i];
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c is '_' or '-' or '.'))
+                return false;
+        }
+        return !value.EndsWith("/.", StringComparison.Ordinal) && !value.EndsWith("/..", StringComparison.Ordinal);
+    }
+
+    // Only allow release pages. Validate the original string too, before a URI
+    // parser can normalize a different path, embedded whitespace or backslashes.
+    internal static bool SafeLink(string? value)
+    {
+        const string prefix = "https://github.com/";
+        if (value == null || !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || value.Length > 2048)
+            return false;
+        int groupEnd = value.IndexOf('/', prefix.Length);
+        if (groupEnd < 0) return false;
+        int index = value.IndexOf('/', groupEnd + 1);
+        if (index < 0 || !ValidRepository(value.Substring(prefix.Length, index - prefix.Length))) return false;
+        var path = value.Substring(index);
+        if (path == "/releases") return true;
+        const string tag = "/releases/tag/";
+        if (!path.StartsWith(tag, StringComparison.Ordinal) || path.Length == tag.Length) return false;
+        foreach (char c in path)
+            if (char.IsControl(c) || char.IsWhiteSpace(c) || c is '\\' or '?' or '#') return false;
+        var decoded = Uri.UnescapeDataString(path);
+        foreach (char c in decoded)
+            if (char.IsControl(c) || c == '\\') return false;
+        return !decoded.Contains("/../") && !decoded.Contains("/./") &&
+            !decoded.EndsWith("/..", StringComparison.Ordinal) && !decoded.EndsWith("/.", StringComparison.Ordinal);
+    }
 }
+
 internal sealed class CatalogMod
 {
     public string Repository { get; set; } = "";
     public string Name { get; set; } = "";
-    public string Description { get; set; } = "";
     public string RepositoryUrl { get; set; } = "";
     public string? ReleaseUrl { get; set; }
     public string? ReleaseTag { get; set; }
@@ -74,85 +150,29 @@ internal sealed class CatalogComponent
     public string Version { get; set; } = "";
     public string Kind { get; set; } = "";
     public List<CatalogDependency> Dependencies { get; set; } = new();
+    internal Version ParsedVersion = null!;
 }
 internal sealed class CatalogDependency
 {
     public string Id { get; set; } = "";
     public string? MinimumVersion { get; set; }
     public bool Optional { get; set; }
+    internal Version? ParsedMinimum;
 }
+
 internal static class NumericVersion
 {
-    // BepInEx plugin versions and CLR assembly versions are numeric, not release-tag strings.
+    // BepInEx versions can omit zero build/revision parts. Version.CompareTo
+    // treats missing parts as -1, so normalize before all comparisons.
     internal static bool TryParse(string? value, out Version version)
     {
-        version = new Version(0, 0, 0, 0);
-        if (value == null || !Version.TryParse(value, out var parsed)) return false;
-        version = new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build), Math.Max(0, parsed.Revision));
-        return true;
-    }
-    internal static int Compare(string left, string right)
-    {
-        if (!TryParse(left, out var a) || !TryParse(right, out var b)) throw new InvalidDataException("Invalid numeric version.");
-        return a.CompareTo(b);
-    }
-}
-internal sealed class LocalMod
-{
-    internal string Id = "", Name = "", Version = "", Kind = "";
-}
-internal sealed class UpdateRow
-{
-    internal CatalogMod? Mod;
-    internal string Name = "", Installed = "", Latest = "", Status = "";
-    internal bool IsInstalled;
-    internal readonly List<string> Details = new();
-    internal bool NeedsAttention => Status == "Update available" || Status == "Obsolete" || Status == "Check installation";
-}
-internal static class Comparison
-{
-    internal static List<UpdateRow> Compare(Catalog catalog, IReadOnlyList<LocalMod> local)
-    {
-        var byId = local.GroupBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
-        var known = new HashSet<string>(catalog.Mods.SelectMany(m => m.Components).Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
-        var rows = new List<UpdateRow>();
-        foreach (var mod in catalog.Mods)
+        if (value == null || !Version.TryParse(value, out var parsed))
         {
-            var installed = mod.Components.Where(c => byId.ContainsKey(c.Id)).ToArray();
-            var row = new UpdateRow { Mod = mod, Name = mod.Name, IsInstalled = installed.Length > 0,
-                Latest = mod.ReleaseTag ?? "No stable release", Status = "Not installed" };
-            row.Installed = string.Join(", ", installed.SelectMany(c => byId[c.Id]).Select(i => i.Version).Distinct());
-            bool update = false, newer = false, invalid = false;
-            foreach (var component in installed)
-            {
-                var matches = byId[component.Id];
-                if (matches.Length > 1) { invalid = true; row.Details.Add("Duplicate installed identity: " + component.Id + ". Check for extra DLL copies."); }
-                foreach (var match in matches)
-                {
-                    if (!NumericVersion.TryParse(match.Version, out _)) { invalid = true; continue; }
-                    int comparison = NumericVersion.Compare(match.Version, component.Version);
-                    update |= comparison < 0; newer |= comparison > 0;
-                    row.Details.Add(match.Kind + ": " + match.Version + " installed; " + component.Version + " published (" + component.Id + ")");
-                }
-                foreach (var dep in component.Dependencies.Where(d => !d.Optional))
-                {
-                    if (!byId.TryGetValue(dep.Id, out var dependencies))
-                        row.Details.Add("Latest release requires " + dep.Id + (dep.MinimumVersion == null ? "" : " >= " + dep.MinimumVersion) + " (not loaded).");
-                    else if (dep.MinimumVersion != null && dependencies.All(d =>
-                        !NumericVersion.TryParse(d.Version, out _) || NumericVersion.Compare(d.Version, dep.MinimumVersion) < 0))
-                        row.Details.Add("Latest release requires " + dep.Id + " >= " + dep.MinimumVersion + "; update this dependency too.");
-                }
-            }
-            if (row.IsInstalled) row.Status = invalid ? "Check installation" : update ? "Update available" : newer ? "Newer local build" : "Up to date";
-            if (mod.Status == "obsolete") row.Status = "Obsolete";
-            else if (mod.Status == "archived") row.Details.Add("This repository is archived.");
-            if (!string.IsNullOrWhiteSpace(mod.Notes)) row.Details.Add(mod.Notes!);
-            if (installed.Any(c => c.Kind == "patcher")) row.Details.Add("Patcher versions are read from disk. Restart after changing patcher files.");
-            rows.Add(row);
+            version = null!;
+            return false;
         }
-        foreach (var item in local.Where(i => !known.Contains(i.Id)))
-            rows.Add(new UpdateRow { Name = item.Name, Installed = item.Version, Latest = "Unknown", Status = "Not in catalog", IsInstalled = true,
-                Details = { item.Id, "No published version mapping. This does not mean the mod is up to date." } });
-        return rows.OrderByDescending(r => r.IsInstalled && r.NeedsAttention).ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        version = parsed.Revision >= 0 ? parsed :
+            new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build), 0);
+        return true;
     }
 }
